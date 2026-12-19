@@ -2025,7 +2025,7 @@ function editMessage(id, oldText) {
     }
 }
 // =========================================================================
-// 🔐 MAILMASTER FIREBASE AUTH + AUTO-E2EE + ESKİ HESAP KURTARMALI FİNAL YAMA
+// 🔐 MAILMASTER FIREBASE AUTH + AUTO-E2EE + ÇİFT ŞİFRE & ESKİ HESAP KURTARMA
 // =========================================================================
 (function() {
     const auth = firebase.auth();
@@ -2103,16 +2103,13 @@ function editMessage(id, oldText) {
             const users = snap.val();
             const targetLower = inputName.toLowerCase();
 
-            // Önce birebir eşleşme varsa onu kullan
             if (users[inputName]) {
                 await database.ref('users/' + inputName).update({ uid: uid, state: 'online' });
                 return inputName;
             }
 
-            // Yoksa büyük/küçük harf duyarsız olarak eski kaydı ara
             for (const key of Object.keys(users)) {
                 if (key.toLowerCase() === targetLower) {
-                    // Eski odaları ve DM'leri kaybetmemek için uid'yi bu eski kayda bağla
                     await database.ref('users/' + key).update({ uid: uid, state: 'online' });
                     return key;
                 }
@@ -2139,24 +2136,33 @@ function editMessage(id, oldText) {
         }
     });
 
-    // 2. Giriş Yap (4+ Karakter Şifre + Eski Odaları Otomatik Bulma)
+    // 2. Giriş Yap (Önce _MM#2026 ekli dener, olmazsa yalın şifreyi dener)
     window.handleLogin = async function() {
         const u = document.getElementById('loginUser').value.trim();
         const p = document.getElementById('loginPass').value.trim();
         if (!u || !p) return alert("Boş bırakılamaz!");
+        const email = `${u}@mailmaster.app`;
+        let cred = null;
+
         try {
-            const cred = await auth.signInWithEmailAndPassword(`${u}@mailmaster.app`, p + _passPad);
-            const matchedUser = await resolveLegacyUsername(u, cred.user.uid);
-            await cred.user.updateProfile({ displayName: matchedUser });
-            currentUser = matchedUser;
-            localStorage.setItem('mailmaster_user', matchedUser);
-            document.getElementById('authModal').style.display = 'none';
-            await MM_SEC.ensureKeys(currentUser);
-            initUser();
-        } catch (err) {
-            alert("Giriş başarısız! Kullanıcı adı veya şifre hatalı.");
-            return;
+            cred = await auth.signInWithEmailAndPassword(email, p + _passPad);
+        } catch (err1) {
+            try {
+                // Önceki kodla (eksiz) açılmış hesaplar için ikinci deneme
+                cred = await auth.signInWithEmailAndPassword(email, p);
+            } catch (err2) {
+                alert("Giriş başarısız! Kullanıcı adı veya şifre hatalı.");
+                return;
+            }
         }
+
+        const matchedUser = await resolveLegacyUsername(u, cred.user.uid);
+        await cred.user.updateProfile({ displayName: matchedUser });
+        currentUser = matchedUser;
+        localStorage.setItem('mailmaster_user', matchedUser);
+        document.getElementById('authModal').style.display = 'none';
+        await MM_SEC.ensureKeys(currentUser);
+        initUser();
     };
 
     // 3. Kayıt Ol (4+ Karakter Şifre + Eski Veri Koruma)
