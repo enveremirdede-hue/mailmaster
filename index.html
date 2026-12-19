@@ -2025,7 +2025,7 @@ function editMessage(id, oldText) {
     }
 }
 // =========================================================================
-// 🔐 MAILMASTER FİNAL YAMA: OTO-GİRİŞ + OTO-EŞLEŞTİRME + AUTO-E2EE + XSS
+// 🔐 MAILMASTER FULL YAMA: ESKİ ŞİFRE DOĞRULAMA + 6 HANE UYARISI + AUTO-E2EE
 // =========================================================================
 (function() {
     const auth = firebase.auth();
@@ -2096,36 +2096,69 @@ function editMessage(id, oldText) {
     };
 
     // 🎯 ESKİ HESAP VE BÜYÜK/KÜÇÜK HARF EŞLEŞTİRİCİ
-    async function resolveLegacyUsername(inputName, uid) {
+    async function findLegacyKey(inputName) {
         try {
             const snap = await database.ref('users').once('value');
-            if (!snap.exists()) return inputName;
+            if (!snap.exists()) return { key: null, data: null };
             const users = snap.val();
+            if (users[inputName]) return { key: inputName, data: users[inputName] };
             const targetLower = inputName.toLowerCase();
-
-            // 1. Birebir eşleşme
-            if (users[inputName]) {
-                await database.ref('users/' + inputName).update({ uid: uid, state: 'online' });
-                return inputName;
-            }
-            // 2. Büyük/küçük harf duyarsız eşleşme
             for (const key of Object.keys(users)) {
                 if (key.toLowerCase() === targetLower) {
-                    await database.ref('users/' + key).update({ uid: uid, state: 'online' });
-                    return key;
+                    return { key, data: users[key] };
                 }
             }
         } catch (e) {
-            console.warn("Eşleştirme uyarısı:", e);
+            console.warn("Eski hesap arama uyarısı:", e);
         }
-        return inputName;
+        return { key: null, data: null };
+    }
+
+    // 🔄 6 HANEDEN KISA ŞİFREYİ YENİLEME UYARISI
+    async function promptUpgradePassword(user) {
+        const wantsUpdate = confirm(
+            "Güvenlik Uyarısı: Mevcut şifreniz 6 karakterden kısa.\n" +
+            "Hesabınızı daha güvenli hale getirmek için şimdi en az 6 haneli yeni bir şifre belirlemek ister misiniz?"
+        );
+        if (!wantsUpdate) return;
+
+        const newPass = prompt("Yeni şifrenizi girin (en az 6 karakter):");
+        if (!newPass) return;
+        const trimmed = newPass.trim();
+        if (trimmed.length < 6) {
+            alert("Şifre en az 6 karakter olmalıdır. Daha sonra tekrar deneyebilirsiniz.");
+            return;
+        }
+        try {
+            await user.updatePassword(trimmed + _passPad);
+            alert("✅ Şifreniz başarıyla 6+ haneli olarak güncellendi!");
+        } catch (err) {
+            alert("Şifre güncellenemedi: " + err.message);
+        }
+    }
+
+    // Oturumu tamamla ve arayüzü aç
+    async function finishLogin(user, displayName, plainPassLength) {
+        await user.updateProfile({ displayName: displayName });
+        await database.ref('users/' + displayName).update({ uid: user.uid, state: 'online' });
+        currentUser = displayName;
+        localStorage.setItem('mailmaster_user', displayName);
+        document.getElementById('authModal').style.display = 'none';
+        await MM_SEC.ensureKeys(currentUser);
+        initUser();
+
+        // Girilen şifre 6 karakterden kısaysa güncelleme uyarısı göster
+        if (typeof plainPassLength === 'number' && plainPassLength < 6) {
+            setTimeout(() => promptUpgradePassword(user), 600);
+        }
     }
 
     // 1. Firebase Auth Oturum Dinleyicisi
     auth.onAuthStateChanged(async (user) => {
         if (user) {
             const rawName = user.displayName || localStorage.getItem('mailmaster_user') || user.email.split('@')[0];
-            currentUser = await resolveLegacyUsername(rawName, user.uid);
+            const found = await findLegacyKey(rawName);
+            currentUser = found.key || rawName;
             localStorage.setItem('mailmaster_user', currentUser);
             document.getElementById('authModal').style.display = 'none';
             await MM_SEC.ensureKeys(currentUser);
@@ -2137,64 +2170,64 @@ function editMessage(id, oldText) {
         }
     });
 
-    // 2. Akıllı Giriş: _MM#2026 ekli -> eksiz -> otomatik kayıt (eski veritabanı hesabı için)
+    // 2. Güvenli Giriş Yap (Auth -> Eksiz Auth -> Eski Veritabanı Şifre Doğrulama -> Taşıma)
     window.handleLogin = async function() {
         const u = document.getElementById('loginUser').value.trim();
         const p = document.getElementById('loginPass').value.trim();
         if (!u || !p) return alert("Boş bırakılamaz!");
         const email = `${u.toLowerCase()}@mailmaster.app`;
-        let cred = null;
 
-        // Deneme 1: Yeni sistem (_MM#2026 ekli)
+        // Adım A: Normal giriş (_MM#2026 ekli)
         try {
-            cred = await auth.signInWithEmailAndPassword(email, p + _passPad);
+            const cred = await auth.signInWithEmailAndPassword(email, p + _passPad);
+            const found = await findLegacyKey(u);
+            return await finishLogin(cred.user, found.key || u, p.length);
         } catch (err1) {
-            // Deneme 2: Yalın şifre (önceki denemede açılan hesap)
+            // Adım B: Önceki denemede yalın (eksiz) şifreyle açılmış hesaplar
             try {
-                cred = await auth.signInWithEmailAndPassword(email, p);
+                const cred = await auth.signInWithEmailAndPassword(email, p);
+                const found = await findLegacyKey(u);
+                return await finishLogin(cred.user, found.key || u, p.length);
             } catch (err2) {
-                // Deneme 3: Hesap Firebase Auth'da hiç yoksa otomatik taşı (oto-kayıt)
-                if (err2.code === 'auth/user-not-found' || err1.code === 'auth/user-not-found') {
-                    try {
-                        cred = await auth.createUserWithEmailAndPassword(email, p + _passPad);
-                    } catch (err3) {
-                        return alert("Giriş hatası (" + err3.code + "): " + err3.message);
+                // Adım C: Eski veritabanından şifre doğrulayarak Firebase Auth'a taşıma
+                try {
+                    const found = await findLegacyKey(u);
+                    const oldPass = found.data ? found.data.password : null;
+
+                    if (!found.key || oldPass !== p) {
+                        return alert("Kullanıcı adı veya şifre hatalı!");
                     }
-                } else {
-                    return alert("Şifre yanlış! Hata kodu: " + err1.code + "\nEğer şifreni sıfırlamak istersen Firebase Console -> Authentication -> Users kısmından hesabı silip tekrar giriş yapabilirsin (odaların silinmez).");
+
+                    const cred = await auth.createUserWithEmailAndPassword(email, p + _passPad);
+                    await database.ref('users/' + found.key).update({ uid: cred.user.uid, state: 'online' });
+                    // Eski düz metin şifreyi güvenlik için veritabanından kaldır
+                    await database.ref('users/' + found.key + '/password').remove();
+                    return await finishLogin(cred.user, found.key, p.length);
+                } catch (dbErr) {
+                    if (dbErr.code === 'auth/email-already-in-use') {
+                        return alert("Bu hesap zaten taşınmış ama girdiğiniz şifre yanlış!");
+                    }
+                    return alert("Giriş hatası: " + dbErr.message);
                 }
             }
         }
-
-        const matchedUser = await resolveLegacyUsername(u, cred.user.uid);
-        await cred.user.updateProfile({ displayName: matchedUser });
-        currentUser = matchedUser;
-        localStorage.setItem('mailmaster_user', matchedUser);
-        document.getElementById('authModal').style.display = 'none';
-        await MM_SEC.ensureKeys(currentUser);
-        initUser();
     };
 
-    // 3. Kayıt Ol
+    // 3. Kayıt Ol (Yeni kayıtlarda en az 6 karakter önerisi, 4+ destekli)
     window.handleRegister = async function() {
         const u = document.getElementById('regUser').value.trim();
         const p = document.getElementById('regPass').value.trim();
         if (u.length < 3 || p.length < 4) return alert("Kullanıcı adı en az 3, şifre en az 4 karakter olmalı!");
         try {
             const cred = await auth.createUserWithEmailAndPassword(`${u.toLowerCase()}@mailmaster.app`, p + _passPad);
-            const matchedUser = await resolveLegacyUsername(u, cred.user.uid);
-            await cred.user.updateProfile({ displayName: matchedUser });
-            await database.ref('users/' + matchedUser).update({ uid: cred.user.uid, state: 'online' });
-            currentUser = matchedUser;
-            localStorage.setItem('mailmaster_user', matchedUser);
-            document.getElementById('authModal').style.display = 'none';
-            await MM_SEC.ensureKeys(currentUser);
-            initUser();
+            const found = await findLegacyKey(u);
+            const finalName = found.key || u;
+            return await finishLogin(cred.user, finalName, p.length);
         } catch (err) {
             if (err.code === 'auth/email-already-in-use') {
-                alert("Bu kullanıcı adı zaten alınmış! 'Giriş Yap' sekmesini kullanın.");
+                alert("Bu kullanıcı adı zaten alınmış! Lütfen 'Giriş Yap' sekmesini kullanın.");
             } else {
-                alert("Kayıt hatası (" + err.code + "): " + err.message);
+                alert("Kayıt hatası: " + err.message);
             }
         }
     };
