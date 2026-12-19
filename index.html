@@ -2025,7 +2025,7 @@ function editMessage(id, oldText) {
     }
 }
 // =========================================================================
-// 🔐 MAILMASTER FIREBASE AUTH + AUTO-E2EE + ÇİFT ŞİFRE & ESKİ HESAP KURTARMA
+// 🔐 MAILMASTER FİNAL YAMA: OTO-GİRİŞ + OTO-EŞLEŞTİRME + AUTO-E2EE + XSS
 // =========================================================================
 (function() {
     const auth = firebase.auth();
@@ -2095,7 +2095,7 @@ function editMessage(id, oldText) {
         }
     };
 
-    // 🎯 ESKİ HESAP KURTARICI: Büyük/küçük harf farkı olmadan veritabanındaki gerçek eski kaydı bulur
+    // 🎯 ESKİ HESAP VE BÜYÜK/KÜÇÜK HARF EŞLEŞTİRİCİ
     async function resolveLegacyUsername(inputName, uid) {
         try {
             const snap = await database.ref('users').once('value');
@@ -2103,11 +2103,12 @@ function editMessage(id, oldText) {
             const users = snap.val();
             const targetLower = inputName.toLowerCase();
 
+            // 1. Birebir eşleşme
             if (users[inputName]) {
                 await database.ref('users/' + inputName).update({ uid: uid, state: 'online' });
                 return inputName;
             }
-
+            // 2. Büyük/küçük harf duyarsız eşleşme
             for (const key of Object.keys(users)) {
                 if (key.toLowerCase() === targetLower) {
                     await database.ref('users/' + key).update({ uid: uid, state: 'online' });
@@ -2115,7 +2116,7 @@ function editMessage(id, oldText) {
                 }
             }
         } catch (e) {
-            console.warn("Eski hesap eşleştirme uyarısı:", e);
+            console.warn("Eşleştirme uyarısı:", e);
         }
         return inputName;
     }
@@ -2136,23 +2137,32 @@ function editMessage(id, oldText) {
         }
     });
 
-    // 2. Giriş Yap (Önce _MM#2026 ekli dener, olmazsa yalın şifreyi dener)
+    // 2. Akıllı Giriş: _MM#2026 ekli -> eksiz -> otomatik kayıt (eski veritabanı hesabı için)
     window.handleLogin = async function() {
         const u = document.getElementById('loginUser').value.trim();
         const p = document.getElementById('loginPass').value.trim();
         if (!u || !p) return alert("Boş bırakılamaz!");
-        const email = `${u}@mailmaster.app`;
+        const email = `${u.toLowerCase()}@mailmaster.app`;
         let cred = null;
 
+        // Deneme 1: Yeni sistem (_MM#2026 ekli)
         try {
             cred = await auth.signInWithEmailAndPassword(email, p + _passPad);
         } catch (err1) {
+            // Deneme 2: Yalın şifre (önceki denemede açılan hesap)
             try {
-                // Önceki kodla (eksiz) açılmış hesaplar için ikinci deneme
                 cred = await auth.signInWithEmailAndPassword(email, p);
             } catch (err2) {
-                alert("Giriş başarısız! Kullanıcı adı veya şifre hatalı.");
-                return;
+                // Deneme 3: Hesap Firebase Auth'da hiç yoksa otomatik taşı (oto-kayıt)
+                if (err2.code === 'auth/user-not-found' || err1.code === 'auth/user-not-found') {
+                    try {
+                        cred = await auth.createUserWithEmailAndPassword(email, p + _passPad);
+                    } catch (err3) {
+                        return alert("Giriş hatası (" + err3.code + "): " + err3.message);
+                    }
+                } else {
+                    return alert("Şifre yanlış! Hata kodu: " + err1.code + "\nEğer şifreni sıfırlamak istersen Firebase Console -> Authentication -> Users kısmından hesabı silip tekrar giriş yapabilirsin (odaların silinmez).");
+                }
             }
         }
 
@@ -2165,13 +2175,13 @@ function editMessage(id, oldText) {
         initUser();
     };
 
-    // 3. Kayıt Ol (4+ Karakter Şifre + Eski Veri Koruma)
+    // 3. Kayıt Ol
     window.handleRegister = async function() {
         const u = document.getElementById('regUser').value.trim();
         const p = document.getElementById('regPass').value.trim();
         if (u.length < 3 || p.length < 4) return alert("Kullanıcı adı en az 3, şifre en az 4 karakter olmalı!");
         try {
-            const cred = await auth.createUserWithEmailAndPassword(`${u}@mailmaster.app`, p + _passPad);
+            const cred = await auth.createUserWithEmailAndPassword(`${u.toLowerCase()}@mailmaster.app`, p + _passPad);
             const matchedUser = await resolveLegacyUsername(u, cred.user.uid);
             await cred.user.updateProfile({ displayName: matchedUser });
             await database.ref('users/' + matchedUser).update({ uid: cred.user.uid, state: 'online' });
@@ -2182,11 +2192,10 @@ function editMessage(id, oldText) {
             initUser();
         } catch (err) {
             if (err.code === 'auth/email-already-in-use') {
-                alert("Bu kullanıcı adı zaten alınmış! Lütfen 'Giriş Yap' sekmesini kullanın.");
+                alert("Bu kullanıcı adı zaten alınmış! 'Giriş Yap' sekmesini kullanın.");
             } else {
-                alert("Kayıt başarısız: " + err.message);
+                alert("Kayıt hatası (" + err.code + "): " + err.message);
             }
-            return;
         }
     };
 
