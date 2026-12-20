@@ -475,12 +475,7 @@
             }
         }
 
-        if (!currentUser || sessionStorage.getItem('mm_force_logout') === '1') {
-    currentUser = null;
-    document.getElementById('authModal').style.display = 'flex';
-} else {
-    initUser();
-}
+        currentUser = null;
 
        // --- GELİŞTİRİLMİŞ ÇEVRİMİÇİ/ÇEVRİMDIŞI (PRESENCE) SİSTEMİ ---
 function initUser() {
@@ -2118,6 +2113,7 @@ function editMessage(id, oldText) {
     const _origInitUser = window.initUser;
     function safeInitOnce() {
         if (_mmInitDone) return;
+        if (!auth.currentUser || !currentUser) return; // Auth yoksa asla veritabanına istek atma!
         _mmInitDone = true;
         if (typeof _origInitUser === 'function') _origInitUser();
     }
