@@ -2374,13 +2374,21 @@ function editMessage(id, oldText) {
         }
     };
 
+    // 6. Şifreli Mesajları Sırasını Bozmadan Çözme + XSS Koruması
     const _origRenderMessage = window.renderMessage;
-    window.renderMessage = async function (id, data) {
-        if (data && data.text && data.text.startsWith("MM_AES256::")) {
-            const decrypted = await MM_SEC.decryptAES(data.text, _autoAESKey);
-            data = { ...data, text: MM_SEC.cleanXSS(decrypted) };
-        }
-        return _origRenderMessage(id, data);
+    let _renderQueue = Promise.resolve();
+
+    window.renderMessage = function (id, data) {
+        _renderQueue = _renderQueue.then(async () => {
+            if (data && data.text && data.text.startsWith("MM_AES256::")) {
+                const decrypted = await MM_SEC.decryptAES(data.text, _autoAESKey);
+                data = { ...data, text: MM_SEC.cleanXSS(decrypted) };
+            }
+            return _origRenderMessage(id, data);
+        }).catch(err => {
+            console.warn("Mesaj render hatası:", err);
+        });
+        return _renderQueue;
     };
 
     // 7. Profil Fotoğrafı Yükleme (Güvenli)
