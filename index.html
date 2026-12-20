@@ -663,25 +663,47 @@ function formatLastSeen(timestamp) {
         function openGroupModal() { document.getElementById('groupModal').style.display = 'flex'; }
         function closeGroupModal() { document.getElementById('groupModal').style.display = 'none'; }
 
-        function handleCreateGroup() {
-            const n = document.getElementById('newGroupName').value.trim(), p = document.getElementById('newGroupPass').value.trim();
-            if(n.length<3 || p.length<3) return alert("En az 3 karakter!");
-            database.ref('group_metadata/'+n).once('value').then(s => { if(s.exists()) alert("Grup adı alınmış!"); else database.ref('group_metadata/'+n).set({password:p}).then(()=>{ localStorage.setItem(`mm_grp_pass_${currentUser}_${n}`, p); saveAndAddGroup(n); closeGroupModal(); }); });
+        async function hashGroupPassword(pass) {
+            const enc = new TextEncoder().encode(pass);
+            const buf = await crypto.subtle.digest('SHA-256', enc);
+            return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
         }
 
-        function handleJoinGroup() {
-    const n = document.getElementById('joinGroupName').value.trim(),
-          p = document.getElementById('joinGroupPass').value.trim();
-    database.ref('group_metadata/' + n).once('value').then(s => {
-        if (!s.exists()) alert("Bulunamadı!");
-        else if (s.val().password === p) {
-            localStorage.setItem(`mm_grp_pass_${currentUser}_${n}`, p); // <-- EKLENECEK 2. SATIR
+        async function handleCreateGroup() {
+            const n = document.getElementById('newGroupName').value.trim(),
+                  p = document.getElementById('newGroupPass').value.trim();
+            if (n.length < 3 || p.length < 3) return alert("En az 3 karakter!");
+
+            const snap = await database.ref('group_metadata/' + n).once('value');
+            if (snap.exists()) return alert("Grup adı alınmış!");
+
+            const hashed = await hashGroupPassword(p);
+            await database.ref('group_metadata/' + n).set({ passwordHash: hashed });
+            localStorage.setItem(`mm_grp_pass_${currentUser}_${n}`, p);
             saveAndAddGroup(n);
             closeGroupModal();
-        } else alert("Yanlış şifre!");
-    });
-}
+        }
 
+        async function handleJoinGroup() {
+            const n = document.getElementById('joinGroupName').value.trim(),
+                  p = document.getElementById('joinGroupPass').value.trim();
+            if (!n || !p) return alert("Grup adı ve şifre girin!");
+
+            const snap = await database.ref('group_metadata/' + n).once('value');
+            if (!snap.exists()) return alert("Bulunamadı!");
+
+            const meta = snap.val();
+            const hashed = await hashGroupPassword(p);
+            const isMatch = meta.passwordHash ? (meta.passwordHash === hashed) : (meta.password === p);
+
+            if (isMatch) {
+                localStorage.setItem(`mm_grp_pass_${currentUser}_${n}`, p);
+                saveAndAddGroup(n);
+                closeGroupModal();
+            } else {
+                alert("Yanlış şifre!");
+            }
+        }
         function saveAndAddGroup(g) { 
             if(!myGroups.includes(g)){ myGroups.push(g); localStorage.setItem('mailmaster_groups_'+currentUser, JSON.stringify(myGroups)); database.ref('users/' + currentUser).update({ groups: myGroups }); addGroupToList(g); } 
             changeRoom(g, g, false, document.getElementById('room_'+g)); 
@@ -2326,13 +2348,16 @@ function editMessage(id, oldText) {
         }
     };
 
-    // 5. Oda Değişiminde Otomatik E2EE
+    // 5. Oda Değişiminde Otomatik E2EE (Güvenli + Yarış Koşulu Korumalı)
     const _origChangeRoom = window.changeRoom;
     window.changeRoom = function (roomId, title, isDM, element) {
         _autoAESKey = null;
+        const result = _origChangeRoom(roomId, title, isDM, element);
         const btn = document.getElementById('e2eeBtn');
+
         if (isDM) {
             database.ref(`users/${title}/publicKey`).once('value').then(async snap => {
+                if (currentRoom !== roomId) return;
                 if (snap.exists()) {
                     _autoAESKey = await MM_SEC.deriveDMKey(currentUser, snap.val());
                     if (btn) { btn.innerHTML = "🟢 Oto E2EE (AES-256)"; btn.style.background = "#00a884"; }
@@ -2344,14 +2369,14 @@ function editMessage(id, oldText) {
             const pass = localStorage.getItem(`mm_grp_pass_${currentUser}_${roomId}`);
             if (pass) {
                 MM_SEC.deriveGroupKey(roomId, pass).then(k => {
+                    if (currentRoom !== roomId) return;
                     _autoAESKey = k;
                     if (btn) { btn.innerHTML = "🟢 Grup E2EE (AES-256)"; btn.style.background = "#00a884"; }
-                });
+                }).catch(() => {});
             }
         }
-        return _origChangeRoom(roomId, title, isDM, element);
+        return result;
     };
-
     // 6. Şifreli Mesaj Gönderme, Düzenleme ve Çözme + XSS Koruması
     const _origSendMessage = window.sendMessage;
     window.sendMessage = async function (img = null, file = null, fName = null, audio = null) {
@@ -2404,10 +2429,15 @@ function editMessage(id, oldText) {
                     flushMessages();
                 });
         } else {
+            // Şifresiz mesajlarda da zararlı HTML/JS kodlarını temizle (sistem mesajları hariç)
+            if (data && data.text && !data.text.startsWith("*SİSTEM MESAJI:*") && data.text !== "[VIDEO_CALL_START_SIGNAL]") {
+                entry.data = { ...data, text: MM_SEC.cleanXSS(data.text) };
+            }
             entry.ready = true;
             flushMessages();
         }
     };
+
 
     // 7. Profil Fotoğrafı Yükleme (Güvenli)
     const oldPicInput = document.getElementById('profilePicInput');
