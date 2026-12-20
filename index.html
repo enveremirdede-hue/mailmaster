@@ -2032,7 +2032,7 @@ function editMessage(id, oldText) {
     }
 }
 // =========================================================================
-// 🔐 MAILMASTER TEK VE KESİN FİNAL YAMA (FULL - V15)
+// 🔐 MAILMASTER TEK VE KESİN FİNAL YAMA (FULL - V17)
 // =========================================================================
 (function() {
     const auth = firebase.auth();
@@ -2041,6 +2041,7 @@ function editMessage(id, oldText) {
     let _autoAESKey = null;
     let _isLoggingOut = false;
     let _isBusy = false;
+    let _isManualLogin = false;
 
     const MM_SEC = {
         cleanXSS(str) {
@@ -2127,35 +2128,35 @@ function editMessage(id, oldText) {
         }
     }
 
-    // Ortak oturum tamamlama (Tek seferde kesin giriş)
+    // Ortak oturum tamamlama (Çift çalışmasız, reload'suz, tek tıkla giriş)
     async function finishLogin(user, displayName, plainPassLength) {
-        // 1. Çıkış kilidini kesin kaldır ve yerel kullanıcı adını kaydet
+        _isManualLogin = true;
         sessionStorage.removeItem('mm_force_logout');
         localStorage.setItem('mailmaster_user', displayName);
+        currentUser = displayName;
 
-        // 2. Kalıcılık, profil ve veritabanı uid kaydını sırayla güncelle
-        try {
-            await auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL);
-        } catch (e) {}
         try {
             if (user.displayName !== displayName) {
                 await user.updateProfile({ displayName: displayName });
             }
         } catch (e) {}
+
         try {
             await database.ref('users/' + displayName).update({ uid: user.uid, state: 'online' });
         } catch (e) {
             console.warn("Veritabanı kullanıcı güncelleme atlandı:", e.message);
         }
 
-        if (typeof plainPassLength === 'number' && plainPassLength < 6) {
-            sessionStorage.setItem('mm_warn_short_pass', '1');
-        }
+        const modal = document.getElementById('authModal');
+        if (modal) modal.style.display = 'none';
 
-        // 3. Tarayıcının oturumu IndexedDB'ye tam yazması için kısa bir bekleme sonrası yenile
-        setTimeout(() => {
-            window.location.reload();
-        }, 300);
+        await MM_SEC.ensureKeys(currentUser);
+        if (typeof initUser === 'function') initUser();
+
+        if (typeof plainPassLength === 'number' && plainPassLength < 6) {
+            setTimeout(() => promptUpgradePassword(user), 600);
+        }
+        _isManualLogin = false;
     }
 
     // 0. Kesin Çıkış Yap (IndexedDB + bellek temizliği + reload)
@@ -2184,10 +2185,7 @@ function editMessage(id, oldText) {
 
     // 1. Oturum Dinleyicisi
     auth.onAuthStateChanged(async (user) => {
-        if (user && sessionStorage.getItem('mm_warn_short_pass') === '1') {
-            sessionStorage.removeItem('mm_warn_short_pass');
-            setTimeout(() => promptUpgradePassword(user), 800);
-        }
+        if (_isManualLogin) return; // Giriş zaten finishLogin tarafından yapılıyor, çift çalışma!
 
         if (_isLoggingOut || sessionStorage.getItem('mm_force_logout') === '1') {
             if (user) auth.signOut().catch(() => {});
@@ -2198,7 +2196,8 @@ function editMessage(id, oldText) {
             return;
         }
         if (user) {
-            currentUser = user.displayName || localStorage.getItem('mailmaster_user') || user.email.split('@')[0];
+            const newName = user.displayName || localStorage.getItem('mailmaster_user') || user.email.split('@')[0];
+            currentUser = newName;
             localStorage.setItem('mailmaster_user', currentUser);
             const modal = document.getElementById('authModal');
             if (modal) modal.style.display = 'none';
@@ -2212,7 +2211,7 @@ function editMessage(id, oldText) {
         }
     });
 
-    // 2. Güvenli Giriş Yap (Tek tıkla kesin oturum + çift tıklama korumalı)
+    // 2. Güvenli Giriş Yap (Tek tıkla anında giriş + çift tıklama korumalı)
     window.handleLogin = async function() {
         if (_isBusy) return;
         const u = document.getElementById('loginUser').value.trim();
@@ -2220,18 +2219,18 @@ function editMessage(id, oldText) {
         if (!u || !p) return alert("Boş bırakılamaz!");
         _isBusy = true;
         try {
-            await auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL);
             const email = `${u.toLowerCase()}@mailmaster.app`;
             const cred = await auth.signInWithEmailAndPassword(email, p + _passPad);
             await finishLogin(cred.user, cred.user.displayName || u, p.length);
         } catch (err) {
+            console.error("Giriş hatası:", err);
             alert("Giriş başarısız! Kullanıcı adı veya şifre hatalı.");
         } finally {
             _isBusy = false;
         }
     };
 
-    // 3. Güvenli Kayıt Ol (Tek tıkla kesin oturum + çift tıklama korumalı)
+    // 3. Güvenli Kayıt Ol (Tek tıkla anında giriş + çift tıklama korumalı)
     window.handleRegister = async function() {
         if (_isBusy) return;
         const u = document.getElementById('regUser').value.trim();
@@ -2239,7 +2238,6 @@ function editMessage(id, oldText) {
         if (u.length < 3 || p.length < 4) return alert("Kullanıcı adı en az 3, şifre en az 4 karakter olmalı!");
         _isBusy = true;
         try {
-            await auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL);
             const email = `${u.toLowerCase()}@mailmaster.app`;
             const cred = await auth.createUserWithEmailAndPassword(email, p + _passPad);
             await finishLogin(cred.user, u, p.length);
