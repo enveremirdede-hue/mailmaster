@@ -475,7 +475,12 @@
             }
         }
 
-        if (!currentUser) { document.getElementById('authModal').style.display = 'flex'; } else { initUser(); }
+        if (!currentUser || sessionStorage.getItem('mm_force_logout') === '1') {
+    currentUser = null;
+    document.getElementById('authModal').style.display = 'flex';
+} else {
+    initUser();
+}
 
        // --- GELİŞTİRİLMİŞ ÇEVRİMİÇİ/ÇEVRİMDIŞI (PRESENCE) SİSTEMİ ---
 function initUser() {
@@ -1667,14 +1672,16 @@ setTimeout(() => {
         document.getElementById('mmThemeBtn').onclick = () => toggleTheme();
 
         document.getElementById('mmLogoutBtn').onclick = () => { 
-            if (confirm('Çıkış yapılsın mı?')) { localStorage.clear(); sessionStorage.clear(); window.location.reload(); } 
-        };
+    if (confirm('Çıkış yapılsın mı?')) { 
+        window.logout(); 
+    } 
+};
 
         document.getElementById('mmDeleteAccBtn').onclick = () => {
-            if (confirm('🚨 Hesabınızı kalıcı olarak kapatmak istediğinize emin misiniz?')) {
-                database.ref('users/' + user).remove().then(() => { localStorage.clear(); sessionStorage.clear(); window.location.reload(); });
-            }
-        };
+    if (confirm('🚨 Hesabınızı kalıcı olarak kapatmak istediğinize emin misiniz?')) {
+        database.ref('users/' + user).remove().then(() => { window.logout(); });
+    }
+};
 
         // 🎯 SİTENİN BOŞ HAYALET AÇMASINI BLOKE EDEN AKILLI İNPUT MOTORU
         const searchInput = document.getElementById('userSearchInput');
@@ -2025,13 +2032,15 @@ function editMessage(id, oldText) {
     }
 }
 // =========================================================================
-// 🔐 MAILMASTER FULL YAMA: ESKİ ŞİFRE DOĞRULAMA + 6 HANE UYARISI + AUTO-E2EE
+// 🔐 MAILMASTER TEK VE KESİN FİNAL YAMA (FULL - V15)
 // =========================================================================
 (function() {
     const auth = firebase.auth();
     const _cache = new Map();
     const _passPad = "_MM#2026";
     let _autoAESKey = null;
+    let _isLoggingOut = false;
+    let _isBusy = false;
 
     const MM_SEC = {
         cleanXSS(str) {
@@ -2045,16 +2054,20 @@ function editMessage(id, oldText) {
         },
         async ensureKeys(user) {
             if (!user) return;
-            let priv = localStorage.getItem('mm_ecdh_priv_' + user);
-            let pub = localStorage.getItem('mm_ecdh_pub_' + user);
-            if (!priv || !pub) {
-                const kp = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveKey"]);
-                priv = JSON.stringify(await crypto.subtle.exportKey("jwk", kp.privateKey));
-                pub = JSON.stringify(await crypto.subtle.exportKey("jwk", kp.publicKey));
-                localStorage.setItem('mm_ecdh_priv_' + user, priv);
-                localStorage.setItem('mm_ecdh_pub_' + user, pub);
+            try {
+                let priv = localStorage.getItem('mm_ecdh_priv_' + user);
+                let pub = localStorage.getItem('mm_ecdh_pub_' + user);
+                if (!priv || !pub) {
+                    const kp = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveKey"]);
+                    priv = JSON.stringify(await crypto.subtle.exportKey("jwk", kp.privateKey));
+                    pub = JSON.stringify(await crypto.subtle.exportKey("jwk", kp.publicKey));
+                    localStorage.setItem('mm_ecdh_priv_' + user, priv);
+                    localStorage.setItem('mm_ecdh_pub_' + user, pub);
+                }
+                await database.ref(`users/${user}/publicKey`).set(JSON.parse(pub));
+            } catch (e) {
+                console.warn("Anahtar yazma atlandı:", e.message);
             }
-            await database.ref(`users/${user}/publicKey`).set(JSON.parse(pub));
         },
         async deriveDMKey(me, peerPub) {
             const privStr = localStorage.getItem('mm_ecdh_priv_' + me);
@@ -2095,40 +2108,17 @@ function editMessage(id, oldText) {
         }
     };
 
-    // 🎯 ESKİ HESAP VE BÜYÜK/KÜÇÜK HARF EŞLEŞTİRİCİ
-    async function findLegacyKey(inputName) {
-        try {
-            const snap = await database.ref('users').once('value');
-            if (!snap.exists()) return { key: null, data: null };
-            const users = snap.val();
-            if (users[inputName]) return { key: inputName, data: users[inputName] };
-            const targetLower = inputName.toLowerCase();
-            for (const key of Object.keys(users)) {
-                if (key.toLowerCase() === targetLower) {
-                    return { key, data: users[key] };
-                }
-            }
-        } catch (e) {
-            console.warn("Eski hesap arama uyarısı:", e);
-        }
-        return { key: null, data: null };
-    }
-
-    // 🔄 6 HANEDEN KISA ŞİFREYİ YENİLEME UYARISI
+    // 🔄 6 haneden kısa şifre uyarısı
     async function promptUpgradePassword(user) {
         const wantsUpdate = confirm(
             "Güvenlik Uyarısı: Mevcut şifreniz 6 karakterden kısa.\n" +
             "Hesabınızı daha güvenli hale getirmek için şimdi en az 6 haneli yeni bir şifre belirlemek ister misiniz?"
         );
         if (!wantsUpdate) return;
-
         const newPass = prompt("Yeni şifrenizi girin (en az 6 karakter):");
         if (!newPass) return;
         const trimmed = newPass.trim();
-        if (trimmed.length < 6) {
-            alert("Şifre en az 6 karakter olmalıdır. Daha sonra tekrar deneyebilirsiniz.");
-            return;
-        }
+        if (trimmed.length < 6) return alert("Şifre en az 6 karakter olmalıdır.");
         try {
             await user.updatePassword(trimmed + _passPad);
             alert("✅ Şifreniz başarıyla 6+ haneli olarak güncellendi!");
@@ -2137,98 +2127,130 @@ function editMessage(id, oldText) {
         }
     }
 
-    // Oturumu tamamla ve arayüzü aç
+    // Ortak oturum tamamlama (Tek seferde kesin giriş)
     async function finishLogin(user, displayName, plainPassLength) {
-        await user.updateProfile({ displayName: displayName });
-        await database.ref('users/' + displayName).update({ uid: user.uid, state: 'online' });
-        currentUser = displayName;
+        // 1. Çıkış kilidini kesin kaldır ve yerel kullanıcı adını kaydet
+        sessionStorage.removeItem('mm_force_logout');
         localStorage.setItem('mailmaster_user', displayName);
-        document.getElementById('authModal').style.display = 'none';
-        await MM_SEC.ensureKeys(currentUser);
-        initUser();
 
-        // Girilen şifre 6 karakterden kısaysa güncelleme uyarısı göster
-        if (typeof plainPassLength === 'number' && plainPassLength < 6) {
-            setTimeout(() => promptUpgradePassword(user), 600);
+        // 2. Kalıcılık, profil ve veritabanı uid kaydını sırayla güncelle
+        try {
+            await auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL);
+        } catch (e) {}
+        try {
+            if (user.displayName !== displayName) {
+                await user.updateProfile({ displayName: displayName });
+            }
+        } catch (e) {}
+        try {
+            await database.ref('users/' + displayName).update({ uid: user.uid, state: 'online' });
+        } catch (e) {
+            console.warn("Veritabanı kullanıcı güncelleme atlandı:", e.message);
         }
+
+        if (typeof plainPassLength === 'number' && plainPassLength < 6) {
+            sessionStorage.setItem('mm_warn_short_pass', '1');
+        }
+
+        // 3. Tarayıcının oturumu IndexedDB'ye tam yazması için kısa bir bekleme sonrası yenile
+        setTimeout(() => {
+            window.location.reload();
+        }, 300);
     }
 
-    // 1. Firebase Auth Oturum Dinleyicisi
+    // 0. Kesin Çıkış Yap (IndexedDB + bellek temizliği + reload)
+    window.logout = async function() {
+        if (_isLoggingOut) return;
+        _isLoggingOut = true;
+        sessionStorage.setItem('mm_force_logout', '1');
+        localStorage.removeItem('mailmaster_user');
+        currentUser = null;
+
+        try {
+            await auth.setPersistence(firebase.auth.Auth.Persistence.NONE);
+            await auth.signOut();
+        } catch (e) {
+            console.warn("Çıkış hatası:", e);
+        }
+
+        try {
+            if (window.indexedDB && indexedDB.deleteDatabase) {
+                indexedDB.deleteDatabase('firebaseLocalStorageDb');
+            }
+        } catch (e) {}
+
+        window.location.reload();
+    };
+
+    // 1. Oturum Dinleyicisi
     auth.onAuthStateChanged(async (user) => {
+        if (user && sessionStorage.getItem('mm_warn_short_pass') === '1') {
+            sessionStorage.removeItem('mm_warn_short_pass');
+            setTimeout(() => promptUpgradePassword(user), 800);
+        }
+
+        if (_isLoggingOut || sessionStorage.getItem('mm_force_logout') === '1') {
+            if (user) auth.signOut().catch(() => {});
+            currentUser = null;
+            localStorage.removeItem('mailmaster_user');
+            const modal = document.getElementById('authModal');
+            if (modal) modal.style.display = 'flex';
+            return;
+        }
         if (user) {
-            const rawName = user.displayName || localStorage.getItem('mailmaster_user') || user.email.split('@')[0];
-            const found = await findLegacyKey(rawName);
-            currentUser = found.key || rawName;
+            currentUser = user.displayName || localStorage.getItem('mailmaster_user') || user.email.split('@')[0];
             localStorage.setItem('mailmaster_user', currentUser);
-            document.getElementById('authModal').style.display = 'none';
+            const modal = document.getElementById('authModal');
+            if (modal) modal.style.display = 'none';
             await MM_SEC.ensureKeys(currentUser);
-            initUser();
+            if (typeof initUser === 'function') initUser();
         } else {
             currentUser = null;
             localStorage.removeItem('mailmaster_user');
-            document.getElementById('authModal').style.display = 'flex';
+            const modal = document.getElementById('authModal');
+            if (modal) modal.style.display = 'flex';
         }
     });
 
-    // 2. Güvenli Giriş Yap (Auth -> Eksiz Auth -> Eski Veritabanı Şifre Doğrulama -> Taşıma)
+    // 2. Güvenli Giriş Yap (Tek tıkla kesin oturum + çift tıklama korumalı)
     window.handleLogin = async function() {
+        if (_isBusy) return;
         const u = document.getElementById('loginUser').value.trim();
         const p = document.getElementById('loginPass').value.trim();
         if (!u || !p) return alert("Boş bırakılamaz!");
-        const email = `${u.toLowerCase()}@mailmaster.app`;
-
-        // Adım A: Normal giriş (_MM#2026 ekli)
+        _isBusy = true;
         try {
+            await auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL);
+            const email = `${u.toLowerCase()}@mailmaster.app`;
             const cred = await auth.signInWithEmailAndPassword(email, p + _passPad);
-            const found = await findLegacyKey(u);
-            return await finishLogin(cred.user, found.key || u, p.length);
-        } catch (err1) {
-            // Adım B: Önceki denemede yalın (eksiz) şifreyle açılmış hesaplar
-            try {
-                const cred = await auth.signInWithEmailAndPassword(email, p);
-                const found = await findLegacyKey(u);
-                return await finishLogin(cred.user, found.key || u, p.length);
-            } catch (err2) {
-                // Adım C: Eski veritabanından şifre doğrulayarak Firebase Auth'a taşıma
-                try {
-                    const found = await findLegacyKey(u);
-                    const oldPass = found.data ? found.data.password : null;
-
-                    if (!found.key || oldPass !== p) {
-                        return alert("Kullanıcı adı veya şifre hatalı!");
-                    }
-
-                    const cred = await auth.createUserWithEmailAndPassword(email, p + _passPad);
-                    await database.ref('users/' + found.key).update({ uid: cred.user.uid, state: 'online' });
-                    // Eski düz metin şifreyi güvenlik için veritabanından kaldır
-                    await database.ref('users/' + found.key + '/password').remove();
-                    return await finishLogin(cred.user, found.key, p.length);
-                } catch (dbErr) {
-                    if (dbErr.code === 'auth/email-already-in-use') {
-                        return alert("Bu hesap zaten taşınmış ama girdiğiniz şifre yanlış!");
-                    }
-                    return alert("Giriş hatası: " + dbErr.message);
-                }
-            }
+            await finishLogin(cred.user, cred.user.displayName || u, p.length);
+        } catch (err) {
+            alert("Giriş başarısız! Kullanıcı adı veya şifre hatalı.");
+        } finally {
+            _isBusy = false;
         }
     };
 
-    // 3. Kayıt Ol (Yeni kayıtlarda en az 6 karakter önerisi, 4+ destekli)
+    // 3. Güvenli Kayıt Ol (Tek tıkla kesin oturum + çift tıklama korumalı)
     window.handleRegister = async function() {
+        if (_isBusy) return;
         const u = document.getElementById('regUser').value.trim();
         const p = document.getElementById('regPass').value.trim();
         if (u.length < 3 || p.length < 4) return alert("Kullanıcı adı en az 3, şifre en az 4 karakter olmalı!");
+        _isBusy = true;
         try {
-            const cred = await auth.createUserWithEmailAndPassword(`${u.toLowerCase()}@mailmaster.app`, p + _passPad);
-            const found = await findLegacyKey(u);
-            const finalName = found.key || u;
-            return await finishLogin(cred.user, finalName, p.length);
+            await auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL);
+            const email = `${u.toLowerCase()}@mailmaster.app`;
+            const cred = await auth.createUserWithEmailAndPassword(email, p + _passPad);
+            await finishLogin(cred.user, u, p.length);
         } catch (err) {
             if (err.code === 'auth/email-already-in-use') {
                 alert("Bu kullanıcı adı zaten alınmış! Lütfen 'Giriş Yap' sekmesini kullanın.");
             } else {
-                alert("Kayıt hatası: " + err.message);
+                alert("Kayıt başarısız: " + err.message);
             }
+        } finally {
+            _isBusy = false;
         }
     };
 
@@ -2245,7 +2267,7 @@ function editMessage(id, oldText) {
                 } else if (btn) {
                     btn.innerHTML = "⏳ Anahtar Bekleniyor"; btn.style.background = "#f0ad4e";
                 }
-            });
+            }).catch(() => {});
         } else if (roomId !== 'genel' && roomId !== 'yazilim') {
             const pass = localStorage.getItem(`mm_grp_pass_${currentUser}_${roomId}`);
             if (pass) {
@@ -2277,7 +2299,7 @@ function editMessage(id, oldText) {
                 const row = document.getElementById("msg-row-" + id);
                 const textDiv = row?.querySelector('.msg-text-content');
                 if (textDiv) textDiv.innerText = newText.trim();
-            });
+            }).catch(() => {});
         }
     };
 
@@ -2289,6 +2311,60 @@ function editMessage(id, oldText) {
         }
         return _origRenderMessage(id, data);
     };
+
+    // 6. AKILLI PROFİL FOTOĞRAFI DÜZELTİCİ (Hata yakalamalı + isim senkronlu)
+    const oldPicInput = document.getElementById('profilePicInput');
+    if (oldPicInput) {
+        const newPicInput = oldPicInput.cloneNode(true);
+        oldPicInput.parentNode.replaceChild(newPicInput, oldPicInput);
+
+        newPicInput.addEventListener('change', function(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+            if (file.size > 7 * 1024 * 1024) {
+                e.target.value = '';
+                return alert("Fotoğraf 7 MB'dan büyük olamaz!");
+            }
+
+            const targetUser = (auth.currentUser && auth.currentUser.displayName) || currentUser;
+            if (!targetUser) {
+                e.target.value = '';
+                return alert("Oturum bulunamadı, lütfen tekrar giriş yapın.");
+            }
+
+            const reader = new FileReader();
+            reader.onload = ev => {
+                const base64Data = ev.target.result;
+                if (typeof userCache !== 'undefined') userCache[targetUser] = base64Data;
+                const av = document.getElementById('userAvatar');
+                if (av) {
+                    av.style.background = `url(${base64Data}) center/cover`;
+                    av.innerText = "";
+                }
+
+                database.ref('users/' + targetUser).update({
+                    profilePic: base64Data,
+                    uid: auth.currentUser ? auth.currentUser.uid : null
+                }).then(() => {
+                    if (typeof updateProfileUI === 'function') updateProfileUI();
+                    console.log("✅ Profil fotoğrafı kaydedildi:", targetUser);
+                }).catch(err => {
+                    console.error("Profil fotoğrafı DB hatası:", err);
+                    if (err.code === 'PERMISSION_DENIED') {
+                        alert(
+                            "Veritabanı izni reddedildi (PERMISSION_DENIED)!\n\n" +
+                            "Çözüm: Firebase Console → Realtime Database → users → " + targetUser +
+                            " altındaki 'uid' değerini silin veya Authentication sekmesindeki UID ile eşitleyin."
+                        );
+                    } else {
+                        alert("Profil fotoğrafı kaydedilemedi: " + err.message);
+                    }
+                });
+            };
+            reader.readAsDataURL(file);
+            e.target.value = '';
+        });
+    }
 })();
 </script>
 
