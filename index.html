@@ -2374,21 +2374,39 @@ function editMessage(id, oldText) {
         }
     };
 
-    // 6. Şifreli Mesajları Sırasını Bozmadan Çözme + XSS Koruması
+    // 6. Hızlı (Paralel) Şifre Çözme + Sıra Korumalı Ekrana Basma
     const _origRenderMessage = window.renderMessage;
-    let _renderQueue = Promise.resolve();
+    const _pendingMsgs = [];
+    let _flushing = false;
+
+    async function flushMessages() {
+        if (_flushing) return;
+        _flushing = true;
+        while (_pendingMsgs.length > 0 && _pendingMsgs[0].ready) {
+            const item = _pendingMsgs.shift();
+            _origRenderMessage(item.id, item.data);
+        }
+        _flushing = false;
+    }
 
     window.renderMessage = function (id, data) {
-        _renderQueue = _renderQueue.then(async () => {
-            if (data && data.text && data.text.startsWith("MM_AES256::")) {
-                const decrypted = await MM_SEC.decryptAES(data.text, _autoAESKey);
-                data = { ...data, text: MM_SEC.cleanXSS(decrypted) };
-            }
-            return _origRenderMessage(id, data);
-        }).catch(err => {
-            console.warn("Mesaj render hatası:", err);
-        });
-        return _renderQueue;
+        const entry = { id, data, ready: false };
+        _pendingMsgs.push(entry);
+
+        if (data && data.text && data.text.startsWith("MM_AES256::")) {
+            MM_SEC.decryptAES(data.text, _autoAESKey)
+                .then(decrypted => {
+                    entry.data = { ...data, text: MM_SEC.cleanXSS(decrypted) };
+                })
+                .catch(() => {})
+                .finally(() => {
+                    entry.ready = true;
+                    flushMessages();
+                });
+        } else {
+            entry.ready = true;
+            flushMessages();
+        }
     };
 
     // 7. Profil Fotoğrafı Yükleme (Güvenli)
