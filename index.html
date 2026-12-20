@@ -666,12 +666,21 @@ function formatLastSeen(timestamp) {
         function handleCreateGroup() {
             const n = document.getElementById('newGroupName').value.trim(), p = document.getElementById('newGroupPass').value.trim();
             if(n.length<3 || p.length<3) return alert("En az 3 karakter!");
-            database.ref('group_metadata/'+n).once('value').then(s => { if(s.exists()) alert("Grup adı alınmış!"); else database.ref('group_metadata/'+n).set({password:p}).then(()=>{ saveAndAddGroup(n); closeGroupModal(); }); });
+            database.ref('group_metadata/'+n).once('value').then(s => { if(s.exists()) alert("Grup adı alınmış!"); else database.ref('group_metadata/'+n).set({password:p}).then(()=>{ localStorage.setItem(`mm_grp_pass_${currentUser}_${n}`, p); saveAndAddGroup(n); closeGroupModal(); }); });
         }
+
         function handleJoinGroup() {
-            const n = document.getElementById('joinGroupName').value.trim(), p = document.getElementById('joinGroupPass').value.trim();
-            database.ref('group_metadata/'+n).once('value').then(s => { if(!s.exists()) alert("Bulunamadı!"); else if(s.val().password === p) { saveAndAddGroup(n); closeGroupModal(); } else alert("Yanlış şifre!"); });
-        }
+    const n = document.getElementById('joinGroupName').value.trim(),
+          p = document.getElementById('joinGroupPass').value.trim();
+    database.ref('group_metadata/' + n).once('value').then(s => {
+        if (!s.exists()) alert("Bulunamadı!");
+        else if (s.val().password === p) {
+            localStorage.setItem(`mm_grp_pass_${currentUser}_${n}`, p); // <-- EKLENECEK 2. SATIR
+            saveAndAddGroup(n);
+            closeGroupModal();
+        } else alert("Yanlış şifre!");
+    });
+}
 
         function saveAndAddGroup(g) { 
             if(!myGroups.includes(g)){ myGroups.push(g); localStorage.setItem('mailmaster_groups_'+currentUser, JSON.stringify(myGroups)); database.ref('users/' + currentUser).update({ groups: myGroups }); addGroupToList(g); } 
