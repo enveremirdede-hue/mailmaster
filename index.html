@@ -2027,21 +2027,22 @@ function editMessage(id, oldText) {
     }
 }
 // =========================================================================
-// 🔐 MAILMASTER KUSURSUZ FİNAL YAMA (FULL - V18)
+// 🔐 MAILMASTER KUSURSUZ YAMA (V19 - SIFIRDAN TEMİZ SÜRÜM)
 // =========================================================================
-(function() {
-    if (window.location.protocol === 'file:') {
-        console.warn("⚠️ Mailmaster file:// olarak açıldı. Kalıcı oturum için http://localhost (Live Server) veya GitHub Pages kullanın.");
-    }
-
+(function () {
     const auth = firebase.auth();
     const _cache = new Map();
     const _passPad = "_MM#2026";
+
     let _autoAESKey = null;
     let _isLoggingOut = false;
     let _isBusy = false;
-    let _isManualLogin = false;
-    let _mmInitDone = false;
+    let _isAuthFlow = false;
+    let _bootedUser = null;
+
+    if (window.location.protocol === 'file:') {
+        console.warn("⚠️ Mailmaster file:// ile açıldı. Kalıcı oturum için Live Server (http://localhost) veya GitHub Pages kullanın.");
+    }
 
     const MM_SEC = {
         cleanXSS(str) {
@@ -2059,7 +2060,11 @@ function editMessage(id, oldText) {
                 let priv = localStorage.getItem('mm_ecdh_priv_' + user);
                 let pub = localStorage.getItem('mm_ecdh_pub_' + user);
                 if (!priv || !pub) {
-                    const kp = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveKey"]);
+                    const kp = await crypto.subtle.generateKey(
+                        { name: "ECDH", namedCurve: "P-256" },
+                        true,
+                        ["deriveKey"]
+                    );
                     priv = JSON.stringify(await crypto.subtle.exportKey("jwk", kp.privateKey));
                     pub = JSON.stringify(await crypto.subtle.exportKey("jwk", kp.publicKey));
                     localStorage.setItem('mm_ecdh_priv_' + user, priv);
@@ -2067,28 +2072,64 @@ function editMessage(id, oldText) {
                 }
                 await database.ref(`users/${user}/publicKey`).set(JSON.parse(pub));
             } catch (e) {
-                console.warn("Anahtar yazma atlandı:", e.message);
+                console.warn("Anahtar güncelleme atlandı:", e.message);
             }
         },
         async deriveDMKey(me, peerPub) {
             const privStr = localStorage.getItem('mm_ecdh_priv_' + me);
             if (!privStr || !peerPub) return null;
-            const privKey = await crypto.subtle.importKey("jwk", JSON.parse(privStr), { name: "ECDH", namedCurve: "P-256" }, false, ["deriveKey"]);
-            const pubKey = await crypto.subtle.importKey("jwk", peerPub, { name: "ECDH", namedCurve: "P-256" }, false, []);
-            return await crypto.subtle.deriveKey({ name: "ECDH", public: pubKey }, privKey, { name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]);
+            const privKey = await crypto.subtle.importKey(
+                "jwk",
+                JSON.parse(privStr),
+                { name: "ECDH", namedCurve: "P-256" },
+                false,
+                ["deriveKey"]
+            );
+            const pubKey = await crypto.subtle.importKey(
+                "jwk",
+                peerPub,
+                { name: "ECDH", namedCurve: "P-256" },
+                false,
+                []
+            );
+            return await crypto.subtle.deriveKey(
+                { name: "ECDH", public: pubKey },
+                privKey,
+                { name: "AES-GCM", length: 256 },
+                true,
+                ["encrypt", "decrypt"]
+            );
         },
         async deriveGroupKey(room, pass) {
             const enc = new TextEncoder();
-            const base = await crypto.subtle.importKey("raw", enc.encode(pass), { name: "PBKDF2" }, false, ["deriveKey"]);
+            const base = await crypto.subtle.importKey(
+                "raw",
+                enc.encode(pass),
+                { name: "PBKDF2" },
+                false,
+                ["deriveKey"]
+            );
             return await crypto.subtle.deriveKey(
-                { name: "PBKDF2", salt: enc.encode("MMSalt_" + room), iterations: 100000, hash: "SHA-256" },
-                base, { name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]
+                {
+                    name: "PBKDF2",
+                    salt: enc.encode("MMSalt_" + room),
+                    iterations: 100000,
+                    hash: "SHA-256"
+                },
+                base,
+                { name: "AES-GCM", length: 256 },
+                true,
+                ["encrypt", "decrypt"]
             );
         },
         async encryptAES(plain, key) {
             if (!plain || !key) return plain;
             const iv = crypto.getRandomValues(new Uint8Array(12));
-            const buf = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(plain));
+            const buf = await crypto.subtle.encrypt(
+                { name: "AES-GCM", iv },
+                key,
+                new TextEncoder().encode(plain)
+            );
             return `MM_AES256::${btoa(String.fromCharCode(...iv))}::${btoa(String.fromCharCode(...new Uint8Array(buf)))}`;
         },
         async decryptAES(cipher, key) {
@@ -2109,13 +2150,58 @@ function editMessage(id, oldText) {
         }
     };
 
-    // initUser() oturum başına kesinlikle tek kez çalışsın
-    const _origInitUser = window.initUser;
-    function safeInitOnce() {
-        if (_mmInitDone) return;
-        if (!auth.currentUser || !currentUser) return; // Auth yoksa asla veritabanına istek atma!
-        _mmInitDone = true;
-        if (typeof _origInitUser === 'function') _origInitUser();
+    function showAuthModal() {
+        const modal = document.getElementById('authModal');
+        if (modal) modal.style.display = 'flex';
+    }
+
+    function hideAuthModal() {
+        const modal = document.getElementById('authModal');
+        if (modal) modal.style.display = 'none';
+    }
+
+    // Kullanıcı oturumu doğrulandıktan sonra arayüzü ve veritabanını güvenle başlatır
+    async function bootSession(user, preferredName, plainPassLength) {
+        if (!user) return;
+        const displayName = (preferredName || user.displayName || localStorage.getItem('mailmaster_user') || user.email.split('@')[0]).trim();
+        if (!displayName) return;
+
+        currentUser = displayName;
+        localStorage.setItem('mailmaster_user', displayName);
+        sessionStorage.removeItem('mm_force_logout');
+        hideAuthModal();
+
+        // Aynı kullanıcı için ikinci kez initUser çalıştırma
+        if (_bootedUser === displayName) return;
+        _bootedUser = displayName;
+
+        try {
+            if (user.displayName !== displayName) {
+                await user.updateProfile({ displayName });
+            }
+        } catch (e) {}
+
+        try {
+            await database.ref('users/' + displayName).update({ uid: user.uid, state: 'online' });
+        } catch (e) {
+            console.warn("Kullanıcı durumu yazılamadı:", e.message);
+        }
+
+        await MM_SEC.ensureKeys(displayName);
+
+        // Orijinal initUser'ı çağır
+        if (typeof window.initUser === 'function') {
+            window.initUser();
+        } else {
+            if (typeof updateProfileUI === 'function') updateProfileUI();
+            if (typeof loadSavedDMs === 'function') loadSavedDMs();
+            if (typeof loadSavedGroups === 'function') loadSavedGroups();
+            if (typeof loadMessages === 'function') loadMessages();
+        }
+
+        if (typeof plainPassLength === 'number' && plainPassLength < 6) {
+            setTimeout(() => promptUpgradePassword(user), 600);
+        }
     }
 
     async function promptUpgradePassword(user) {
@@ -2130,49 +2216,17 @@ function editMessage(id, oldText) {
         if (trimmed.length < 6) return alert("Şifre en az 6 karakter olmalıdır.");
         try {
             await user.updatePassword(trimmed + _passPad);
-            alert("✅ Şifreniz başarıyla 6+ haneli olarak güncellendi!");
+            alert("✅ Şifreniz başarıyla güncellendi!");
         } catch (err) {
             alert("Şifre güncellenemedi: " + err.message);
         }
     }
 
-    // Ortak oturum tamamlama (Reload'suz, çift çalışmasız, tek tıkla kesin giriş)
-    async function finishLogin(user, displayName, plainPassLength) {
-        _isManualLogin = true;
-        sessionStorage.removeItem('mm_force_logout');
-        localStorage.setItem('mailmaster_user', displayName);
-        currentUser = displayName;
-
-        try {
-            if (user.displayName !== displayName) {
-                await user.updateProfile({ displayName: displayName });
-            }
-        } catch (e) {}
-
-        try {
-            await database.ref('users/' + displayName).update({ uid: user.uid, state: 'online' });
-        } catch (e) {
-            console.warn("Veritabanı kullanıcı güncelleme atlandı:", e.message);
-        }
-
-        const modal = document.getElementById('authModal');
-        if (modal) modal.style.display = 'none';
-
-        await MM_SEC.ensureKeys(currentUser);
-        _mmInitDone = false;
-        safeInitOnce();
-
-        if (typeof plainPassLength === 'number' && plainPassLength < 6) {
-            setTimeout(() => promptUpgradePassword(user), 600);
-        }
-        _isManualLogin = false;
-    }
-
-    // 0. Kesin Çıkış Yap (IndexedDB + bellek temizliği + reload)
-    window.logout = async function() {
+    // 1. Kesin Çıkış Yap
+    window.logout = async function () {
         if (_isLoggingOut) return;
         _isLoggingOut = true;
-        _mmInitDone = false;
+        _bootedUser = null;
         sessionStorage.setItem('mm_force_logout', '1');
         localStorage.removeItem('mailmaster_user');
         currentUser = null;
@@ -2193,64 +2247,64 @@ function editMessage(id, oldText) {
         window.location.reload();
     };
 
-    // 1. Oturum Dinleyicisi
+    // 2. Oturum Dinleyicisi
     auth.onAuthStateChanged(async (user) => {
-        if (_isManualLogin) return;
+        if (_isAuthFlow) return;
 
         if (_isLoggingOut || sessionStorage.getItem('mm_force_logout') === '1') {
             if (user) auth.signOut().catch(() => {});
+            _bootedUser = null;
             currentUser = null;
             localStorage.removeItem('mailmaster_user');
-            const modal = document.getElementById('authModal');
-            if (modal) modal.style.display = 'flex';
+            showAuthModal();
             return;
         }
+
         if (user) {
-            const newName = user.displayName || localStorage.getItem('mailmaster_user') || user.email.split('@')[0];
-            currentUser = newName;
-            localStorage.setItem('mailmaster_user', currentUser);
-            const modal = document.getElementById('authModal');
-            if (modal) modal.style.display = 'none';
-            await MM_SEC.ensureKeys(currentUser);
-            safeInitOnce();
+            await bootSession(user, user.displayName || localStorage.getItem('mailmaster_user'));
         } else {
+            _bootedUser = null;
             currentUser = null;
             localStorage.removeItem('mailmaster_user');
-            const modal = document.getElementById('authModal');
-            if (modal) modal.style.display = 'flex';
+            showAuthModal();
         }
     });
 
-    // 2. Güvenli Giriş Yap (Tek tıkla anında giriş + çift tıklama korumalı)
-    window.handleLogin = async function() {
+    // 3. Giriş Yap
+    window.handleLogin = async function () {
         if (_isBusy) return;
         const u = document.getElementById('loginUser').value.trim();
         const p = document.getElementById('loginPass').value.trim();
         if (!u || !p) return alert("Boş bırakılamaz!");
+
         _isBusy = true;
+        _isAuthFlow = true;
         try {
             const email = `${u.toLowerCase()}@mailmaster.app`;
             const cred = await auth.signInWithEmailAndPassword(email, p + _passPad);
-            await finishLogin(cred.user, cred.user.displayName || u, p.length);
+            await bootSession(cred.user, cred.user.displayName || u, p.length);
         } catch (err) {
             console.error("Giriş hatası:", err);
             alert("Giriş başarısız! Kullanıcı adı veya şifre hatalı.");
         } finally {
+            _isAuthFlow = false;
             _isBusy = false;
         }
     };
 
-    // 3. Güvenli Kayıt Ol (Tek tıkla anında giriş + çift tıklama korumalı)
-    window.handleRegister = async function() {
+    // 4. Kayıt Ol
+    window.handleRegister = async function () {
         if (_isBusy) return;
         const u = document.getElementById('regUser').value.trim();
         const p = document.getElementById('regPass').value.trim();
         if (u.length < 3 || p.length < 4) return alert("Kullanıcı adı en az 3, şifre en az 4 karakter olmalı!");
+
         _isBusy = true;
+        _isAuthFlow = true;
         try {
             const email = `${u.toLowerCase()}@mailmaster.app`;
             const cred = await auth.createUserWithEmailAndPassword(email, p + _passPad);
-            await finishLogin(cred.user, u, p.length);
+            await bootSession(cred.user, u, p.length);
         } catch (err) {
             if (err.code === 'auth/email-already-in-use') {
                 alert("Bu kullanıcı adı zaten alınmış! Lütfen 'Giriş Yap' sekmesini kullanın.");
@@ -2258,13 +2312,14 @@ function editMessage(id, oldText) {
                 alert("Kayıt başarısız: " + err.message);
             }
         } finally {
+            _isAuthFlow = false;
             _isBusy = false;
         }
     };
 
-    // 4. Oda Değişiminde Otomatik E2EE Anahtar Kurulumu
+    // 5. Oda Değişiminde Otomatik E2EE
     const _origChangeRoom = window.changeRoom;
-    window.changeRoom = function(roomId, title, isDM, element) {
+    window.changeRoom = function (roomId, title, isDM, element) {
         _autoAESKey = null;
         const btn = document.getElementById('e2eeBtn');
         if (isDM) {
@@ -2288,9 +2343,9 @@ function editMessage(id, oldText) {
         return _origChangeRoom(roomId, title, isDM, element);
     };
 
-    // 5. Şifreli Mesaj Gönderme, Düzenleme ve Çözme + XSS Koruması
+    // 6. Şifreli Mesaj Gönderme, Düzenleme ve Çözme + XSS Koruması
     const _origSendMessage = window.sendMessage;
-    window.sendMessage = async function(img = null, file = null, fName = null, audio = null) {
+    window.sendMessage = async function (img = null, file = null, fName = null, audio = null) {
         const input = document.getElementById('messageInput');
         if (input && input.value.trim() && _autoAESKey && !input.value.startsWith("[")) {
             input.value = await MM_SEC.encryptAES(input.value.trim(), _autoAESKey);
@@ -2298,8 +2353,7 @@ function editMessage(id, oldText) {
         return _origSendMessage(img, file, fName, audio);
     };
 
-    const _origEditMessage = window.editMessage;
-    window.editMessage = async function(id, oldText) {
+    window.editMessage = async function (id, oldText) {
         const newText = prompt("Mesajınızı düzenleyin:", oldText);
         if (newText !== null && newText.trim() !== "") {
             const val = _autoAESKey ? await MM_SEC.encryptAES(newText.trim(), _autoAESKey) : encryptMessageText(newText.trim());
@@ -2312,7 +2366,7 @@ function editMessage(id, oldText) {
     };
 
     const _origRenderMessage = window.renderMessage;
-    window.renderMessage = async function(id, data) {
+    window.renderMessage = async function (id, data) {
         if (data && data.text && data.text.startsWith("MM_AES256::")) {
             const decrypted = await MM_SEC.decryptAES(data.text, _autoAESKey);
             data = { ...data, text: MM_SEC.cleanXSS(decrypted) };
@@ -2320,13 +2374,13 @@ function editMessage(id, oldText) {
         return _origRenderMessage(id, data);
     };
 
-    // 6. AKILLI PROFİL FOTOĞRAFI DÜZELTİCİ (Hata yakalamalı + isim senkronlu)
+    // 7. Profil Fotoğrafı Yükleme (Güvenli)
     const oldPicInput = document.getElementById('profilePicInput');
     if (oldPicInput) {
         const newPicInput = oldPicInput.cloneNode(true);
         oldPicInput.parentNode.replaceChild(newPicInput, oldPicInput);
 
-        newPicInput.addEventListener('change', function(e) {
+        newPicInput.addEventListener('change', function (e) {
             const file = e.target.files[0];
             if (!file) return;
             if (file.size > 7 * 1024 * 1024) {
