@@ -2032,9 +2032,13 @@ function editMessage(id, oldText) {
     }
 }
 // =========================================================================
-// 🔐 MAILMASTER TEK VE KESİN FİNAL YAMA (FULL - V17)
+// 🔐 MAILMASTER KUSURSUZ FİNAL YAMA (FULL - V18)
 // =========================================================================
 (function() {
+    if (window.location.protocol === 'file:') {
+        console.warn("⚠️ Mailmaster file:// olarak açıldı. Kalıcı oturum için http://localhost (Live Server) veya GitHub Pages kullanın.");
+    }
+
     const auth = firebase.auth();
     const _cache = new Map();
     const _passPad = "_MM#2026";
@@ -2042,6 +2046,7 @@ function editMessage(id, oldText) {
     let _isLoggingOut = false;
     let _isBusy = false;
     let _isManualLogin = false;
+    let _mmInitDone = false;
 
     const MM_SEC = {
         cleanXSS(str) {
@@ -2109,7 +2114,14 @@ function editMessage(id, oldText) {
         }
     };
 
-    // 🔄 6 haneden kısa şifre uyarısı
+    // initUser() oturum başına kesinlikle tek kez çalışsın
+    const _origInitUser = window.initUser;
+    function safeInitOnce() {
+        if (_mmInitDone) return;
+        _mmInitDone = true;
+        if (typeof _origInitUser === 'function') _origInitUser();
+    }
+
     async function promptUpgradePassword(user) {
         const wantsUpdate = confirm(
             "Güvenlik Uyarısı: Mevcut şifreniz 6 karakterden kısa.\n" +
@@ -2128,7 +2140,7 @@ function editMessage(id, oldText) {
         }
     }
 
-    // Ortak oturum tamamlama (Çift çalışmasız, reload'suz, tek tıkla giriş)
+    // Ortak oturum tamamlama (Reload'suz, çift çalışmasız, tek tıkla kesin giriş)
     async function finishLogin(user, displayName, plainPassLength) {
         _isManualLogin = true;
         sessionStorage.removeItem('mm_force_logout');
@@ -2151,7 +2163,8 @@ function editMessage(id, oldText) {
         if (modal) modal.style.display = 'none';
 
         await MM_SEC.ensureKeys(currentUser);
-        if (typeof initUser === 'function') initUser();
+        _mmInitDone = false;
+        safeInitOnce();
 
         if (typeof plainPassLength === 'number' && plainPassLength < 6) {
             setTimeout(() => promptUpgradePassword(user), 600);
@@ -2163,6 +2176,7 @@ function editMessage(id, oldText) {
     window.logout = async function() {
         if (_isLoggingOut) return;
         _isLoggingOut = true;
+        _mmInitDone = false;
         sessionStorage.setItem('mm_force_logout', '1');
         localStorage.removeItem('mailmaster_user');
         currentUser = null;
@@ -2185,7 +2199,7 @@ function editMessage(id, oldText) {
 
     // 1. Oturum Dinleyicisi
     auth.onAuthStateChanged(async (user) => {
-        if (_isManualLogin) return; // Giriş zaten finishLogin tarafından yapılıyor, çift çalışma!
+        if (_isManualLogin) return;
 
         if (_isLoggingOut || sessionStorage.getItem('mm_force_logout') === '1') {
             if (user) auth.signOut().catch(() => {});
@@ -2202,7 +2216,7 @@ function editMessage(id, oldText) {
             const modal = document.getElementById('authModal');
             if (modal) modal.style.display = 'none';
             await MM_SEC.ensureKeys(currentUser);
-            if (typeof initUser === 'function') initUser();
+            safeInitOnce();
         } else {
             currentUser = null;
             localStorage.removeItem('mailmaster_user');
