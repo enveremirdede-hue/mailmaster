@@ -1,6 +1,4 @@
 self.addEventListener('push', function (event) {
-    console.log('[Service Worker] Arka planda push sinyali alındı.');
-
     let notificationTitle = 'Mailmaster Pro';
     let notificationOptions = {
         body: 'Yeni bir mesajın var!',
@@ -11,52 +9,41 @@ self.addEventListener('push', function (event) {
         data: { targetUrl: self.location.origin }
     };
 
-    const dbUrl = 'https://mailmaster-62785-default-rtdb.firebaseio.com/rooms/genel.json?orderBy=%22$key%22&limitToLast=1';
-
-    const pipeline = fetch(dbUrl)
-        .then(response => {
-            if (!response.ok) throw new Error('Veritabanı yanıt vermedi');
-            return response.json();
-        })
-        .then(data => {
-            if (data) {
-                const keys = Object.keys(data);
-                if (keys.length > 0) {
-                    const lastMessage = data[keys[0]];
-                    if (lastMessage.sender) notificationTitle = lastMessage.sender;
-                    if (lastMessage.text) notificationOptions.body = lastMessage.text;
-                    if (lastMessage.roomId) {
-                        notificationOptions.data.targetUrl = `${self.location.origin}/?room=${lastMessage.roomId}`;
-                        if (lastMessage.roomName) notificationTitle += ` (#${lastMessage.roomName})`;
-                    }
+    const show = async () => {
+        try {
+            // 1. Doğrudan API'den gelen gerçek veriyi (gönderen, oda, mesaj) oku
+            if (event.data) {
+                const payload = event.data.json();
+                const info = payload.notification || payload.data || payload;
+                
+                if (info.title) notificationTitle = info.title;
+                if (info.body) notificationOptions.body = info.body;
+                if (payload.data?.roomId) {
+                    notificationOptions.data.targetUrl = `${self.location.origin}/?room=${payload.data.roomId}`;
                 }
             }
-            return self.registration.showNotification(notificationTitle, notificationOptions);
-        })
-        .catch(err => {
-            console.error('[Service Worker] Hata:', err);
-            return self.registration.showNotification(notificationTitle, notificationOptions);
-        });
+        } catch (err) {
+            console.error('[Service Worker] Payload okuma hatası:', err);
+        }
 
-    event.waitUntil(pipeline);
+        return self.registration.showNotification(notificationTitle, notificationOptions);
+    };
+
+    event.waitUntil(show());
 });
 
 self.addEventListener('notificationclick', function (event) {
     event.notification.close();
     const targetUrl = event.notification.data?.targetUrl || self.location.origin;
 
-    const clickProcess = clients.matchAll({ type: 'window', includeUncontrolled: true })
-        .then(windowClients => {
-            for (let i = 0; i < windowClients.length; i++) {
-                const client = windowClients[i];
+    event.waitUntil(
+        clients.matchAll({ type: 'window', includeUncontrolled: true }).then(windowClients => {
+            for (const client of windowClients) {
                 if (client.url.startsWith(self.location.origin) && 'focus' in client) {
                     return client.focus();
                 }
             }
-            if (clients.openWindow) {
-                return clients.openWindow(targetUrl);
-            }
-        });
-
-    event.waitUntil(clickProcess);
+            if (clients.openWindow) return clients.openWindow(targetUrl);
+        })
+    );
 });
