@@ -1230,6 +1230,18 @@ function loadMessages() {
             txt = encryptMessageText(txt);
 
             currentRoomRef.push({ sender: currentUser, text: txt, imageUrl: img, fileUrl: file, fileName: fName, audioUrl: audio, timestamp: Date.now(), status: 'sent', replyTo: activeReplyData });
+
+            fetch('https://mailmaster.vercel.app/api/send-notification', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    sender: currentUser,
+                    text: img ? '📷 Bir fotoğraf/GIF gönderdi' : (file ? '📁 Bir dosya gönderdi' : (audio ? '🎤 Bir ses kaydı gönderdi' : txt)),
+                    roomId: currentRoom,
+                    roomName: document.getElementById('headerTitle')?.innerText || currentRoom
+                })
+            }).catch(err => console.warn('Bildirim API hatası:', err));
+
             document.getElementById('messageInput').value = ""; cancelReply(); 
 
             database.ref('typing/'+currentRoom+'/'+currentUser).remove();
