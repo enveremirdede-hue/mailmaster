@@ -2360,7 +2360,7 @@ function editMessage(id, oldText) {
         }
     };
 
-    // 5. Oda Değişiminde Otomatik E2EE (Güvenli + Yarış Koşulu Korumalı)
+    // 5. Oda Değişiminde Otomatik E2EE (Senkron ve Yarış Koşulu Giderilmiş Sürüm)
     const _origChangeRoom = window.changeRoom;
     window.changeRoom = function (roomId, title, isDM, element) {
         _autoAESKey = null;
@@ -2368,14 +2368,12 @@ function editMessage(id, oldText) {
         const btn = document.getElementById('e2eeBtn');
 
         if (isDM) {
-            database.ref(`users/${title}/publicKey`).once('value').then(async snap => {
+            if (btn) { btn.innerHTML = "⏳ Anahtar Alınıyor..."; btn.style.background = "#f0ad4e"; }
+            MM_SEC.deriveDMKey(currentUser, null, roomId).then(key => {
                 if (currentRoom !== roomId) return;
-                if (snap.exists()) {
-                    _autoAESKey = await MM_SEC.deriveDMKey(currentUser, snap.val());
-                    if (btn) { btn.innerHTML = "🟢 Oto E2EE (AES-256)"; btn.style.background = "#00a884"; }
-                } else if (btn) {
-                    btn.innerHTML = "⏳ Anahtar Bekleniyor"; btn.style.background = "#f0ad4e";
-                }
+                _autoAESKey = key;
+                if (btn) { btn.innerHTML = "🟢 Oto E2EE (AES-256)"; btn.style.background = "#00a884"; }
+                if (typeof loadMessages === 'function') loadMessages();
             }).catch(() => {});
         } else if (roomId !== 'genel' && roomId !== 'yazilim') {
             const pass = localStorage.getItem(`mm_grp_pass_${currentUser}_${roomId}`);
@@ -2384,11 +2382,13 @@ function editMessage(id, oldText) {
                     if (currentRoom !== roomId) return;
                     _autoAESKey = k;
                     if (btn) { btn.innerHTML = "🟢 Grup E2EE (AES-256)"; btn.style.background = "#00a884"; }
+                    if (typeof loadMessages === 'function') loadMessages();
                 }).catch(() => {});
             }
         }
         return result;
     };
+
     // 6. Şifreli Mesaj Gönderme, Düzenleme ve Çözme + XSS Koruması
     const _origSendMessage = window.sendMessage;
     window.sendMessage = async function (img = null, file = null, fName = null, audio = null) {
