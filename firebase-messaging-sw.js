@@ -17,12 +17,28 @@ self.addEventListener('push', function (event) {
         try {
             if (event.data) {
                 const payload = event.data.json();
-                const info = payload.notification || payload.data || payload;
-                
-                if (info.title) notificationTitle = info.title;
-                if (info.body) notificationOptions.body = info.body;
-                if (payload.data?.roomId) {
-                    notificationOptions.data.targetUrl = `${baseUrl}?room=${encodeURIComponent(payload.data.roomId)}`;
+                const data = payload.data || {};
+                const info = payload.notification || data || payload;
+
+                const sender = data.senderName || data.sender || '';
+                const room = data.roomName || data.groupName || '';
+                const isGroup = data.isGroup === 'true' || data.isGroup === true || Boolean(room);
+
+                if (isGroup && room && sender) {
+                    // Örn: "Minecraft Lovers" -> "Minecraft Player yeni bir mesaj attı"
+                    notificationTitle = room;
+                    notificationOptions.body = `${sender} yeni bir mesaj attı`;
+                } else if (sender) {
+                    // Örn: "Yeni bir mesaj var" -> "Endy'den yeni bir mesaj var"
+                    notificationTitle = 'Yeni bir mesaj var';
+                    notificationOptions.body = `${sender}'den yeni bir mesaj var`;
+                } else {
+                    if (info.title) notificationTitle = info.title;
+                    if (info.body) notificationOptions.body = info.body;
+                }
+
+                if (data.roomId) {
+                    notificationOptions.data.targetUrl = `${baseUrl}?room=${encodeURIComponent(data.roomId)}`;
                 }
             }
         } catch (err) {
@@ -33,24 +49,4 @@ self.addEventListener('push', function (event) {
     };
 
     event.waitUntil(show());
-});
-
-self.addEventListener('notificationclick', function (event) {
-    event.notification.close();
-    const baseUrl = self.location.hostname.includes('github.io')
-        ? self.location.origin + '/mailmaster/'
-        : self.location.origin + '/';
-    const targetUrl = event.notification.data?.targetUrl || baseUrl;
-
-    event.waitUntil(
-        clients.matchAll({ type: 'window', includeUncontrolled: true }).then(windowClients => {
-            for (const client of windowClients) {
-                if (client.url.startsWith(baseUrl) && 'focus' in client) {
-                    if ('navigate' in client) client.navigate(targetUrl);
-                    return client.focus();
-                }
-            }
-            if (clients.openWindow) return clients.openWindow(targetUrl);
-        })
-    );
 });
