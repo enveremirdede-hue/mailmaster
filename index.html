@@ -2232,7 +2232,6 @@ function editMessage(id, oldText) {
 
         await MM_SEC.ensureKeys(displayName);
 
-        // Orijinal initUser'ı çağır
         if (typeof window.initUser === 'function') {
             window.initUser();
         } else {
@@ -2240,6 +2239,27 @@ function editMessage(id, oldText) {
             if (typeof loadSavedDMs === 'function') loadSavedDMs();
             if (typeof loadSavedGroups === 'function') loadSavedGroups();
             if (typeof loadMessages === 'function') loadMessages();
+        }
+
+        // Bildirimden ?room=... ile gelindiyse ilgili odayı/DM'yi otomatik aç
+        const urlParams = new URLSearchParams(window.location.search);
+        const targetRoom = urlParams.get('room');
+        if (targetRoom) {
+            setTimeout(() => {
+                const dmEl = document.getElementById('dm_' + targetRoom);
+                if (dmEl) {
+                    dmEl.click();
+                } else {
+                    const grpEl = document.getElementById('room_' + targetRoom);
+                    if (grpEl) {
+                        grpEl.click();
+                    } else if (targetRoom === 'genel' || targetRoom === 'yazilim') {
+                        const defaultEl = document.querySelector(`.room-item[onclick*="'${targetRoom}'"]`);
+                        if (defaultEl) defaultEl.click();
+                    }
+                }
+                window.history.replaceState({}, document.title, window.location.pathname);
+            }, 800);
         }
 
         if (typeof plainPassLength === 'number' && plainPassLength < 6) {
