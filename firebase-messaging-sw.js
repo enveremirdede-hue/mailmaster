@@ -1,17 +1,20 @@
 self.addEventListener('push', function (event) {
+    const baseUrl = self.location.hostname.includes('github.io')
+        ? self.location.origin + '/mailmaster/'
+        : self.location.origin + '/';
+
     let notificationTitle = 'Mailmaster Pro';
     let notificationOptions = {
         body: 'Yeni bir mesajın var!',
-        icon: self.location.origin + '/logo.png',
-        badge: self.location.origin + '/logo.png',
+        icon: baseUrl + 'logo.png',
+        badge: baseUrl + 'logo.png',
         requireInteraction: true,
         vibrate: [200, 100, 200],
-        data: { targetUrl: self.location.origin }
+        data: { targetUrl: baseUrl }
     };
 
     const show = async () => {
         try {
-            // 1. Doğrudan API'den gelen gerçek veriyi (gönderen, oda, mesaj) oku
             if (event.data) {
                 const payload = event.data.json();
                 const info = payload.notification || payload.data || payload;
@@ -19,7 +22,7 @@ self.addEventListener('push', function (event) {
                 if (info.title) notificationTitle = info.title;
                 if (info.body) notificationOptions.body = info.body;
                 if (payload.data?.roomId) {
-                    notificationOptions.data.targetUrl = `${self.location.origin}/?room=${payload.data.roomId}`;
+                    notificationOptions.data.targetUrl = `${baseUrl}?room=${encodeURIComponent(payload.data.roomId)}`;
                 }
             }
         } catch (err) {
@@ -34,12 +37,16 @@ self.addEventListener('push', function (event) {
 
 self.addEventListener('notificationclick', function (event) {
     event.notification.close();
-    const targetUrl = event.notification.data?.targetUrl || self.location.origin;
+    const baseUrl = self.location.hostname.includes('github.io')
+        ? self.location.origin + '/mailmaster/'
+        : self.location.origin + '/';
+    const targetUrl = event.notification.data?.targetUrl || baseUrl;
 
     event.waitUntil(
         clients.matchAll({ type: 'window', includeUncontrolled: true }).then(windowClients => {
             for (const client of windowClients) {
-                if (client.url.startsWith(self.location.origin) && 'focus' in client) {
+                if (client.url.startsWith(baseUrl) && 'focus' in client) {
+                    if ('navigate' in client) client.navigate(targetUrl);
                     return client.focus();
                 }
             }
